@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """EKSA EM500 Mouse RGB - native desktop app (PySide6).
 
-Run:  python3 mouse_app.py   (auto-requests admin rights via pkexec)
+Run:  python3 mouse_app.py
 
-A real windowed app (not localhost/html). Same libusb mouse driver as
-"mouse rgb mods" — root needed to write to the USB device; no usbhid
-unbind required (mouse works while bound).
+A real windowed app (not localhost/html). The GUI runs as your user.
+When you apply a color, a tiny headless USB helper is escalated to root
+via pkexec (graphical password dialog) to write to the mouse. No usbhid
+unbind needed; the mouse works while bound.
 """
 
 import importlib.util
@@ -16,14 +17,16 @@ import sys
 
 # --- load the mouse driver from the CLI module (file name has spaces) ---
 _app_dir = os.path.dirname(os.path.abspath(__file__))
-_loader = importlib.machinery.SourceFileLoader("ml", os.path.join(_app_dir, "mouse rgb mods"))
+_loader = importlib.machinery.SourceFileLoader(
+    "ml", os.path.join(_app_dir, "mouse rgb mods"))
 _spec = importlib.util.spec_from_loader("ml", _loader)
 _mouse_mod = importlib.util.module_from_spec(_spec)
 _loader.exec_module(_mouse_mod)
 
-Mouse = _mouse_mod.Mouse
 MODES = _mouse_mod.MODES
 COLORS = _mouse_mod.COLORS
+
+HELPER = os.path.join(_app_dir, "mouse_usb_helper.py")
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -36,12 +39,10 @@ from PySide6.QtGui import QColor
 class MouseApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.mouse = None
-        self.connect_error = None
         self.setWindowTitle("EKSA EM500 Mouse RGB")
         self.setFixedSize(520, 560)
         self._build_ui()
-        self._connect_mouse()
+        self.status.showMessage("Ready")
 
     # ---------- UI ----------
     def _build_ui(self):
@@ -95,7 +96,6 @@ class MouseApp(QMainWindow):
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(16)
 
-        # header
         header = QHBoxLayout()
         self.dot = QLabel("●")
         self.dot.setStyleSheet("color:#8e8e93; font-size: 12px;")
@@ -115,14 +115,12 @@ class MouseApp(QMainWindow):
         cl.setContentsMargins(22, 20, 22, 20)
         cl.setSpacing(16)
 
-        # Mode
         cl.addWidget(self._section("Mode"))
         self.mode_cb = QComboBox()
         for m in sorted(MODES):
             self.mode_cb.addItem(f"{m} - {MODES[m]}", m)
         cl.addWidget(self.mode_cb)
 
-        # Color row
         cl.addWidget(self._section("Color"))
         color_row = QHBoxLayout()
         self.color_btn = QPushButton("Choose color")
@@ -140,7 +138,6 @@ class MouseApp(QMainWindow):
         color_row.addStretch()
         cl.addLayout(color_row)
 
-        # Apply / Off buttons
         btn_row = QHBoxLayout()
         self.btn_apply = QPushButton("Apply")
         self.btn_apply.setObjectName("Primary")
@@ -152,7 +149,6 @@ class MouseApp(QMainWindow):
         btn_row.addWidget(self.btn_off)
         cl.addLayout(btn_row)
 
-        # Custom RGB
         cl.addWidget(self._section("Custom RGB + mode byte"))
         custom = QGridLayout()
         custom.setSpacing(8)
@@ -172,10 +168,8 @@ class MouseApp(QMainWindow):
         custom.addWidget(self.btn_custom, 2, 0, 1, 4)
         cl.addLayout(custom)
 
-        # Status
         self.status = QStatusBar()
         self.setStatusBar(self.status)
-        self.status.showMessage("connecting…")
 
         cl.addStretch()
         lay.addWidget(card)
@@ -186,40 +180,43 @@ class MouseApp(QMainWindow):
         return l
 
     def _set_swatch(self, color: QColor):
-        self.swatch.setStyleSheet(f"QFrame#Swatch {{ background-color: {color.name()}; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; }}")
+        self.swatch.setStyleSheet(
+            "QFrame#Swatch { background-color: %s; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; }"
+            % color.name())
 
-    # ---------- mouse ----------
-    def _connect_mouse(self):
+    # ---------- USB write via pkexec helper ----------
+    def _run_helper(self, mode, r, g, b, label):
         try:
-            self.mouse = Mouse()
-            self.connect_error = None
-            self.status.showMessage("Mouse connected")
-            self.dot.setStyleSheet("color:#34c759; font-size: 12px;")
-        except Exception as e:  # noqa: BLE001
-            self.connect_error = str(e)
-            self.mouse = None
-            self.status.showMessage("Not connected: " + str(e))
-            self.dot.setStyleSheet("color:#ff3b30; font-size: 12px;")
-            QMessageBox.warning(self, "Cannot reach mouse", str(e))
-
-    def _send(self, mode, r, g, b, label):
-        if self.mouse is None:
-            QMessageBox.warning(self, "Not connected", self.connect_error or "mouse not connected")
+            result = subprocess.run(
+                ["pkexec", "python3", HELPER, str(mode), str(r), str(g), str(b)],
+                capture_output=True, text=True, timeout=30)
+        except FileNotFoundError:
+            QMessageBox.critical(self, "pkexec not found",
+                                 "pkexec is not installed; cannot elevate to root.")
             return
-        try:
-            self.mouse.set_mode_color(int(mode), 0xFF, 0x00, int(r), int(g), int(b))
-            self.status.showMessage(f"Applied {label}")
+        except subprocess.TimeoutExpired:
+            QMessageBox.critical(self, "Timeout", "The USB write timed out.")
+            return
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "Apply failed", str(e))
+            QMessageBox.critical(self, "Helper failed", str(e))
+            return
+
+        if result.returncode == 0:
+            self.status.showMessage("Applied " + label)
+            self.dot.setStyleSheet("color:#34c759; font-size: 12px;")
+        else:
+            err = (result.stderr or "").strip() or "unknown error"
+            QMessageBox.critical(self, "Apply failed", err)
+            self.status.showMessage("Apply failed: " + label)
 
     def _apply(self):
         mode = self.mode_cb.currentData()
         color = QColor(self.color_label.text())
-        self._send(mode, color.red(), color.green(), color.blue(),
-                   self.mode_cb.currentText())
+        self._run_helper(mode, color.red(), color.green(), color.blue(),
+                         self.mode_cb.currentText())
 
     def _off(self):
-        self._send(0x00, 0, 0, 0, "Off")
+        self._run_helper(0x00, 0, 0, 0, "Off")
 
     def _choose_color(self):
         initial = QColor(self.color_label.text())
@@ -229,29 +226,11 @@ class MouseApp(QMainWindow):
             self._set_swatch(col)
 
     def _apply_custom(self):
-        self._send(self.s_m.value(), self.s_r.value(), self.s_g.value(),
-                   self.s_b.value(), "custom")
-
-    def closeEvent(self, event):
-        if self.mouse is not None:
-            try:
-                self.mouse.close()
-            except Exception:
-                pass
-        super().closeEvent(event)
+        self._run_helper(self.s_m.value(), self.s_r.value(), self.s_g.value(),
+                         self.s_b.value(), "custom")
 
 
 def main():
-    # Re-launch with pkexec (graphical admin dialog) if not root,
-    # so the app just works when run normally.
-    try:
-        is_root = os.geteuid() == 0
-    except AttributeError:
-        is_root = True
-    if not is_root:
-        app_path = os.path.abspath(__file__)
-        os.execvp("pkexec", ["pkexec", "python3", app_path] + sys.argv[1:])
-
     app = QApplication(sys.argv)
     win = MouseApp()
     win.show()
