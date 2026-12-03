@@ -49,6 +49,73 @@ COLORS = {
     "0": (0x00, 0x00, 0x00, "Off"),
 }
 
+# --- Auto usbhid unbind/rebind for this device (root only) ---
+# The kernel usbhid driver steals the feature reports, so scramble-key
+# detection and lighting writes fail unless usbhid releases the device's
+# interfaces. Unbind before opening, rebind when closing - fully automatic,
+# no manual unbind commands needed. Silently no-op when not root.
+_VID_HEX = "%04x" % VID
+_PID_HEX = "%04x" % PID
+
+
+def _usbhid_device_entries():
+    """Yield (sysfs_device_dir, subinterface) for this mouse's usbhid interfaces."""
+    base = "/sys/bus/usb/devices"
+    try:
+        entries = os.listdir(base)
+    except OSError:
+        return
+    for entry in entries:
+        iv = os.path.join(base, entry, "idVendor")
+        ip = os.path.join(base, entry, "idProduct")
+        try:
+            with open(iv) as fh:
+                vid = fh.read().strip()
+            with open(ip) as fh:
+                pid = fh.read().strip()
+        except OSError:
+            continue
+        if vid.lower() != _VID_HEX or pid.lower() != _PID_HEX:
+            continue
+        dev_dir = os.path.join(base, entry)
+        try:
+            subs = os.listdir(dev_dir)
+        except OSError:
+            subs = []
+        for sub in subs:
+            if ":" in sub:
+                yield dev_dir, sub
+        break
+
+
+def _write_driver_file(path, value):
+    try:
+        with open(path, "w") as fh:
+            fh.write(value + "\n")
+    except OSError:
+        pass
+
+
+def _unbind_usbhid_for_device():
+    try:
+        if os.geteuid() != 0:
+            return
+    except AttributeError:
+        return
+    for dev_dir, sub in _usbhid_device_entries():
+        _write_driver_file("/sys/bus/usb/drivers/usbhid/unbind", sub)
+
+
+def _rebind_usbhid_for_device():
+    try:
+        if os.geteuid() != 0:
+            return
+    except AttributeError:
+        return
+    for dev_dir, sub in _usbhid_device_entries():
+        _write_driver_file("/sys/bus/usb/drivers/usbhid/bind", sub)
+
+
 # --- LibUSB bindings ---
 _lib = ctypes.CDLL(ctypes.util.find_library("usb-1.0"))
 
@@ -125,6 +192,8 @@ def packet(*b):
 # --- Mouse class ---
 class Mouse:
     def __init__(self):
+        _unbind_usbhid_for_device()
+        time.sleep(0.15)
         ctx = ctypes.POINTER(libusb_context)()
         if _lib.libusb_init(ctypes.byref(ctx)) != 0:
             raise IOError("libusb_init failed")
@@ -187,6 +256,8 @@ class Mouse:
             pass
         _lib.libusb_close(self.handle)
         _lib.libusb_exit(self.ctx)
+        _rebind_usbhid_for_device()
+        time.sleep(0.15)
 
     def _ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data=None, wLength=0, timeout=1000):
         if data is not None:
