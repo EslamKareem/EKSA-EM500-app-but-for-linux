@@ -14,7 +14,7 @@ Control the EKSA EM500 (Holtek `04d9:a09f`) mouse RGB lighting on Linux.
 Clone this repo:
 
 ```
-git clone https://github.com/EslamKareem/mouse-that-can-change-colors.git
+git clone https://github.com/EslamKareem/EKSA-EM500-app-but-for-linux.git
 cd mouse-that-can-change-colors
 ```
 
