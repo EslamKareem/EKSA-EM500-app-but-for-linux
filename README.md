@@ -1,8 +1,13 @@
 # EKSA EM500 Linux RGB Controller
 
+I was bored and wanted to change my mouse RGB light to match my setup sooo... yeah✨
+<p align="center">
+  <img src="https://media4.giphy.com/media/v1.Y2lkPTc5MGI3NjExNW44cXdvcTRseWhjYm5wbTV6a2t3NHJ5OHIxajVsdjJwbHhraHRwOSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/78Z2WxiyuSxSDdz1w6/giphy.gif" width="400" alt="mouse-eating" />
+  <br>
+  
+  
 Control the EKSA EM500 (Holtek `04d9:a09f`) mouse RGB lighting on Linux.
 
-![GUI Screenshot](screenshot.png)
 
 ## Download
 
