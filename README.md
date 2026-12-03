@@ -15,7 +15,7 @@ Clone this repo:
 
 ```
 git clone https://github.com/EslamKareem/EKSA-EM500-app-but-for-linux.git
-cd mouse-that-can-change-colors
+cd EKSA-EM500-app-but-for-linux
 ```
 
 ## Dependencies
