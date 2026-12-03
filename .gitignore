@@ -9,3 +9,9 @@ __pycache__/
 .opencode/
 .swarm/
 .DS_Store
+check_env.py
+check_gui.py
+check_pyside.py
+verify.py
+gui_server.log
+app_run.log
