@@ -12,7 +12,10 @@ __pycache__/
 check_env.py
 check_gui.py
 check_pyside.py
+check_pyside_root.py
 check_root_driver.py
+check_xcb.py
+test_entries.py
 verify.py
 gui_server.log
 app_run.log
