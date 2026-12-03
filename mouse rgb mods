@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""EKSA EM500 Mouse Menu - Control RGB lighting and effects.
+Run: sudo python3 "/home/eslam/mouse/mouse rgb mods"
+(Unbind usbhid interfaces first, e.g.:
+  echo 1-1:1.0 | sudo tee /sys/bus/usb/drivers/usbhid/unbind
+  echo 1-1:1.1 | sudo tee /sys/bus/usb/drivers/usbhid/unbind
+)
+"""
+
+import ctypes
+import ctypes.util
+import time
+import os
+import sys
+
+# --- Constants ---
+VID = 0x04D9
+PID = 0xA09F
+ADD = [0x25, -0x0A, -0x1C, 0x76, 0x47, 0x54, -0x1A, 0x76]
+KEY_CHARS = b"0123456789ABCDEF"
+
+# --- Modes (edit this dict to add any mode byte 0x00-0x1f) ---
+MODES = {
+    0x00: "Off",
+    0x01: "Standard",
+    0x02: "Breathing",
+    0x03: "Neon",
+    0x04: "Wave",
+    0x05: "Key Reaction",
+    0x06: "Trailing",
+    0x07: "Drag",
+    0x08: "Slide",
+    0x09: "Yo-yo",
+    0x0A: "Marbles",
+    0x0B: "Flying Star",
+}
+
+# --- Colors ---
+COLORS = {
+    "1": (0xFF, 0x00, 0x00, "Red"),
+    "2": (0x00, 0xFF, 0x00, "Green"),
+    "3": (0x00, 0x00, 0xFF, "Blue"),
+    "4": (0xFF, 0xFF, 0x00, "Yellow"),
+    "5": (0xFF, 0x00, 0xFF, "Magenta"),
+    "6": (0x00, 0xFF, 0xFF, "Cyan"),
+    "7": (0xFF, 0xFF, 0xFF, "White"),
+    "8": (0xFF, 0x80, 0x00, "Orange"),
+    "9": (0x80, 0x00, 0xFF, "Purple"),
+    "0": (0x00, 0x00, 0x00, "Off"),
+}
+
+# --- Best-effort usbhid unbind for this device (root only) ---
+# The kernel usbhid driver steals the feature reports, so key detection fails
+# unless the device's usbhid interfaces are unbound first. Try to do it
+# automatically when running as root; unbind is temporary (rebinds on replug)
+# and only affects this mouse device, not your other USB inputs.
+def _unbind_usbhid_for_device():
+    try:
+        if os.geteuid() != 0:
+            return
+    except AttributeError:
+        return
+    base = "/sys/bus/usb/devices"
+    try:
+        entries = os.listdir(base)
+    except OSError:
+        return
+    vid_hex = "%04x" % VID
+    pid_hex = "%04x" % PID
+    for entry in entries:
+        iv = os.path.join(base, entry, "idVendor")
+        ip = os.path.join(base, entry, "idProduct")
+        try:
+            with open(iv) as fh:
+                vid = fh.read().strip()
+            with open(ip) as fh:
+                pid = fh.read().strip()
+        except OSError:
+            continue
+        if vid.lower() != vid_hex or pid.lower() != pid_hex:
+            continue
+        dev_dir = os.path.join(base, entry)
+        try:
+            subs = os.listdir(dev_dir)
+        except OSError:
+            subs = []
+        for sub in subs:
+            if ":" not in sub:
+                continue
+            try:
+                with open("/sys/bus/usb/drivers/usbhid/unbind", "w") as fh:
+                    fh.write(sub + "\n")
+            except OSError:
+                pass
+        break
+
+
+_unbind_usbhid_for_device()
+
+# --- LibUSB bindings ---
+_lib = ctypes.CDLL(ctypes.util.find_library("usb-1.0"))
+
+class libusb_device_handle(ctypes.Structure):
+    _fields_ = []
+
+class libusb_device(ctypes.Structure):
+    _fields_ = []
+
+class libusb_context(ctypes.Structure):
+    _fields_ = []
+
+_lib.libusb_init.argtypes = [ctypes.POINTER(ctypes.POINTER(libusb_context))]
+_lib.libusb_init.restype = ctypes.c_int
+_lib.libusb_exit.argtypes = [ctypes.POINTER(libusb_context)]
+_lib.libusb_exit.restype = None
+_lib.libusb_get_device_list.argtypes = [ctypes.POINTER(libusb_context), ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(libusb_device)))]
+_lib.libusb_get_device_list.restype = ctypes.c_ssize_t
+_lib.libusb_free_device_list.argtypes = [ctypes.POINTER(ctypes.POINTER(libusb_device)), ctypes.c_int]
+_lib.libusb_free_device_list.restype = None
+_lib.libusb_get_device_descriptor.argtypes = [ctypes.POINTER(libusb_device), ctypes.POINTER(ctypes.c_ubyte * 18)]
+_lib.libusb_get_device_descriptor.restype = ctypes.c_int
+_lib.libusb_open.argtypes = [ctypes.POINTER(libusb_device), ctypes.POINTER(ctypes.POINTER(libusb_device_handle))]
+_lib.libusb_open.restype = ctypes.c_int
+_lib.libusb_close.argtypes = [ctypes.POINTER(libusb_device_handle)]
+_lib.libusb_close.restype = None
+_lib.libusb_kernel_driver_active.argtypes = [ctypes.POINTER(libusb_device_handle), ctypes.c_int]
+_lib.libusb_kernel_driver_active.restype = ctypes.c_int
+_lib.libusb_detach_kernel_driver.argtypes = [ctypes.POINTER(libusb_device_handle), ctypes.c_int]
+_lib.libusb_detach_kernel_driver.restype = ctypes.c_int
+_lib.libusb_claim_interface.argtypes = [ctypes.POINTER(libusb_device_handle), ctypes.c_int]
+_lib.libusb_claim_interface.restype = ctypes.c_int
+_lib.libusb_release_interface.argtypes = [ctypes.POINTER(libusb_device_handle), ctypes.c_int]
+_lib.libusb_release_interface.restype = ctypes.c_int
+_lib.libusb_control_transfer.argtypes = [ctypes.POINTER(libusb_device_handle), ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint16, ctypes.c_uint32]
+_lib.libusb_control_transfer.restype = ctypes.c_int
+
+
+# --- Packet layer ---
+def scramble(p, k):
+    q = [p[5], p[4] ^ k[0], p[7] ^ k[1], p[6] ^ k[2], p[1] ^ k[3], p[0] ^ k[4], p[3] ^ k[5], p[2]]
+    return bytes(((((q[i] << 3) & 0xFF) | (q[(i + 1) % 8] >> 5)) + ADD[i]) & 0xFF for i in range(8))
+
+def _descramble_q(c):
+    v = bytes((c[i] - ADD[i]) & 0xFF for i in range(8))
+    x = int.from_bytes(v, "big")
+    return (((x >> 3) | (x << 61)) & (2**64 - 1)).to_bytes(8, "big")
+
+def unscramble(c, k):
+    q = _descramble_q(c)
+    p = [0] * 8
+    p[5], p[4], p[7], p[6] = q[0], q[1] ^ k[0], q[2] ^ k[1], q[3] ^ k[2]
+    p[1], p[0], p[3], p[2] = q[4] ^ k[3], q[5] ^ k[4], q[6] ^ k[5], q[7]
+    return bytes(p)
+
+def key_from_idle(c):
+    q = _descramble_q(c)
+    key = q[1:7]
+    if q[0] == 0 and q[7] == 0 and all(ch in KEY_CHARS for ch in key):
+        return key
+    return None
+
+def key_candidates(c):
+    q = _descramble_q(c)
+    if q[0] != 0 or not all(ch in KEY_CHARS for ch in (q[1], q[2], q[3], q[5])):
+        return []
+    return [bytes((q[1], q[2], q[3], k3, q[5], k5)) for k3 in KEY_CHARS for k5 in KEY_CHARS]
+
+def packet(*b):
+    b = list(b) + [0] * (7 - len(b))
+    return bytes(b + [(0xFF - sum(b)) & 0xFF])
+
+
+# --- Mouse class ---
+class Mouse:
+    def __init__(self):
+        ctx = ctypes.POINTER(libusb_context)()
+        if _lib.libusb_init(ctypes.byref(ctx)) != 0:
+            raise IOError("libusb_init failed")
+        self.ctx = ctx
+
+        devs = ctypes.POINTER(ctypes.POINTER(libusb_device))()
+        cnt = _lib.libusb_get_device_list(ctx, ctypes.byref(devs))
+        if cnt < 0:
+            raise IOError("libusb_get_device_list failed")
+
+        handle = None
+        found = False
+        for i in range(cnt):
+            dev = devs[i]
+            desc = (ctypes.c_ubyte * 18)()
+            if _lib.libusb_get_device_descriptor(dev, ctypes.byref(desc)) != 0:
+                continue
+            v = int.from_bytes(bytes(desc[8:10]), "little")
+            p = int.from_bytes(bytes(desc[10:12]), "little")
+            if v == VID and p == PID:
+                found = True
+                h = ctypes.POINTER(libusb_device_handle)()
+                if _lib.libusb_open(dev, ctypes.byref(h)) == 0:
+                    handle = h
+                    break
+        _lib.libusb_free_device_list(devs, 1)
+
+        if handle is None:
+            _lib.libusb_exit(ctx)
+            if found:
+                raise IOError(
+                    "Holtek 04d9:a09f found but could not open it — "
+                    "run as root and unbind usbhid interfaces first:\n"
+                    "  echo 1-1:1.0 | sudo tee /sys/bus/usb/drivers/usbhid/unbind\n"
+                    "  echo 1-1:1.1 | sudo tee /sys/bus/usb/drivers/usbhid/unbind"
+                )
+            raise IOError("no Holtek 04d9:a09f device found — is the mouse plugged in?")
+
+        self.handle = handle
+        self.ctx = ctx
+
+        try:
+            if _lib.libusb_kernel_driver_active(handle, 2) == 1:
+                _lib.libusb_detach_kernel_driver(handle, 2)
+        except Exception:
+            pass
+
+        if _lib.libusb_claim_interface(handle, 2) != 0:
+            _lib.libusb_close(handle)
+            _lib.libusb_exit(ctx)
+            raise IOError("could not claim interface 2 — another program may hold it")
+
+        self.key = None
+        self.key = self._detect_key()
+
+    def close(self):
+        try:
+            _lib.libusb_release_interface(self.handle, 2)
+        except Exception:
+            pass
+        _lib.libusb_close(self.handle)
+        _lib.libusb_exit(self.ctx)
+
+    def _ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data=None, wLength=0, timeout=1000):
+        if data is not None:
+            buf = (ctypes.c_uint8 * wLength)(*data)
+        else:
+            buf = (ctypes.c_uint8 * wLength)()
+        n = _lib.libusb_control_transfer(self.handle, bmRequestType, bRequest, wValue, wIndex, buf, wLength, timeout)
+        if n < 0:
+            raise IOError(f"control transfer failed err={n}")
+        return bytes(buf[:n]) if buf else b""
+
+    def _get_feature(self):
+        return self._ctrl_transfer(0xA1, 0x01, 0x0300, 2, None, 8)
+
+    def _send_feature(self, p):
+        scrambled = scramble(p, self.key)
+        sbuf = (ctypes.c_uint8 * len(scrambled))(*scrambled)
+        self._ctrl_transfer(0x21, 0x09, 0x0300, 2, sbuf, len(scrambled))
+        time.sleep(0.02)
+
+    def _detect_key(self):
+        cached = None
+        try:
+            cached = os.path.expanduser("~/.cache/holtek-a09f-config/key").encode().strip()
+        except OSError:
+            pass
+        idle = self._get_feature()
+        exact = key_from_idle(idle)
+        for key in [k for k in (cached, exact) if k] + key_candidates(idle):
+            if len(key) == 6 and self._probe(key):
+                if key != cached:
+                    os.makedirs(os.path.expanduser("~/.cache/holtek-a09f-config"), exist_ok=True)
+                    with open(os.path.expanduser("~/.cache/holtek-a09f-config/key"), "wb") as fh:
+                        fh.write(key)
+                return key
+        raise IOError("could not detect scramble key — replug the mouse")
+
+    def _probe(self, key):
+        saved = self.key
+        self.key = key
+        try:
+            self._send_feature(packet(0x83))
+            time.sleep(0.01)
+            return unscramble(self._get_feature(), key)[0] == 0x83
+        finally:
+            self.key = saved
+
+    def set_mode_color(self, mode, p1, p2, r, g, b):
+        self._send_feature(packet(0x0D, mode, p1, p2))
+        time.sleep(0.02)
+        self._send_feature(packet(0x0C, r, g, b))
+
+
+# --- Menu ---
+def main():
+    print("=" * 50)
+    print("EKSA EM500 Mouse Menu")
+    print("=" * 50)
+    print()
+    print("MODES:")
+    for m, name in sorted(MODES.items()):
+        print(f"  {m:2d} - {name}")
+    print()
+    print("COLORS:")
+    for k, (r, g, b, name) in sorted(COLORS.items()):
+        print(f"  {k} - {name} (#{r:02x}{g:02x}{b:02x})")
+    print()
+    print("Custom: type 'c' for custom RGB + mode byte")
+    print("Quit: q")
+    print()
+
+    try:
+        is_root = os.geteuid() == 0
+    except AttributeError:
+        is_root = True
+    if not is_root:
+        print("WARNING: not running as root — USB mouse control needs root privileges.")
+        print('  Run: sudo python3 "/home/eslam/mouse/mouse rgb mods"\n')
+
+    try:
+        mouse = Mouse()
+    except IOError as e:
+        print(f"Error: {e}")
+        print()
+        print("Unbind interfaces first:")
+        print("  echo 1-1:1.0 | sudo tee /sys/bus/usb/drivers/usbhid/unbind")
+        print("  echo 1-1:1.1 | sudo tee /sys/bus/usb/drivers/usbhid/unbind")
+        return
+
+    try:
+        while True:
+            choice = input("\nEnter mode number (0-11) or 'c' for custom, 'q' to quit: ").strip().lower()
+
+            if choice == 'q':
+                break
+
+            if choice == 'c':
+                try:
+                    r = int(input("R (0-255): "), 0)
+                    g = int(input("G (0-255): "), 0)
+                    b = int(input("B (0-255): "), 0)
+                except ValueError:
+                    print("Invalid RGB values")
+                    continue
+                try:
+                    mode = int(input("Mode byte (0-31): "), 0)
+                except ValueError:
+                    print("Invalid mode")
+                    continue
+                if mode not in MODES:
+                    print(f"Mode {mode} not in MODES dict. Edit MODES dict in this file to add it.")
+                    continue
+            else:
+                try:
+                    mode = int(choice, 0)
+                except ValueError:
+                    print("Invalid choice")
+                    continue
+                if mode not in MODES:
+                    print(f"Mode {mode} not in menu (0-11). Edit MODES dict in this file.")
+                    continue
+                r, g, b, name = COLORS["2"]  # default green
+
+            print(f"Setting mode 0x{mode:02x} ({MODES[mode]}), color #{r:02x}{g:02x}{b:02x} ...")
+            mouse.set_mode_color(mode, 0xFF, 0x00, r, g, b)
+            print(f"Done. Color #{r:02x}{g:02x}{b:02x} set. Persisted on mouse.")
+
+    finally:
+        mouse.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.swp
+*~
+.idea/
+.vscode/
+.opencode/
+.swarm/
+.DS_Store
