@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """EKSA EM500 Mouse RGB - native desktop app (PySide6).
 
-Run:  sudo python3 mouse_app.py
+Run:  python3 mouse_app.py   (auto-requests admin rights via pkexec)
 
 A real windowed app (not localhost/html). Same libusb mouse driver as
 "mouse rgb mods" — root needed to write to the USB device; no usbhid
@@ -11,6 +11,7 @@ unbind required (mouse works while bound).
 import importlib.util
 import importlib.machinery
 import os
+import subprocess
 import sys
 
 # --- load the mouse driver from the CLI module (file name has spaces) ---
@@ -241,6 +242,16 @@ class MouseApp(QMainWindow):
 
 
 def main():
+    # Re-launch with pkexec (graphical admin dialog) if not root,
+    # so the app just works when run normally.
+    try:
+        is_root = os.geteuid() == 0
+    except AttributeError:
+        is_root = True
+    if not is_root:
+        app_path = os.path.abspath(__file__)
+        os.execvp("pkexec", ["pkexec", "python3", app_path] + sys.argv[1:])
+
     app = QApplication(sys.argv)
     win = MouseApp()
     win.show()
